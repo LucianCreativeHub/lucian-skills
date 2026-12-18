@@ -1,0 +1,5 @@
+interface:
+  display_name: "会话上下文交接"
+  short_description: "根据会话 ID 恢复 Codex 历史上下文，支持按业务筛选和 Token 预算控制。"
+policy:
+  allow_implicit_invocation: false

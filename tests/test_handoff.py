@@ -1,0 +1,77 @@
+import json,os,subprocess,sys,tempfile,unittest,uuid
+from pathlib import Path
+
+SCRIPT=Path(__file__).resolve().parents[1]/'skills/handoff/scripts/handoff.py'
+class Test(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        (self.root/'sessions').mkdir()
+        self.sid=str(uuid.uuid4())
+        self.path=self.make(self.sid,['订单统计','禁止跨库','分页','邮箱','Kafka','后续'])
+    def make(self,sid,turns):
+        p=self.root/'sessions'/('rollout-2026-'+sid+'.jsonl')
+        with p.open('w',encoding='utf8') as f:
+            def emit(k,**data):print(json.dumps(dict(type=k,payload=data)),file=f)
+            emit('session_meta',id=sid)
+            for n,t in enumerate(turns):
+                emit('event_msg',type='task_started')
+                emit('response_item',type='message',role='user',content=[dict(text=t)])
+                emit('event_msg',type='item_completed',item=dict(type='UserMessage',id=n,content=[dict(text=t)]))
+                emit('response_item',type='message',role='assistant',phase='commentary',content=[dict(text='NOT_ALLOWED')])
+                emit('response_item',type='function_call_output',output='NOT_ALLOWED')
+                emit('response_item',type='message',role='assistant',phase='final_answer',content=[dict(text='reply'+str(n))])
+        return p
+    def call(self,*args,sid=None,fail=False):
+        p=subprocess.run([sys.executable,'-B',str(SCRIPT),sid or self.sid,*args],env=dict(os.environ,CODEX_HOME=str(self.root)),capture_output=True)
+        self.assertEqual(p.returncode!=0,fail,p.stderr)
+        out=p.stdout.decode()
+        self.assertNotIn('NOT_ALLOWED',out)
+        return out
+    def test_link(self):
+        b=self.path.read_bytes()
+        self.assertEqual(self.call(sid='codex://threads/'+self.sid).count('订单统计'),1)
+        self.assertEqual(self.path.read_bytes(),b)
+    def test_topic(self):
+        s=self.call('订单统计')
+        self.assertIn('禁止跨库',s);self.assertNotIn('邮箱',s)
+        self.call('missing',fail=True)
+    def test_range(self):
+        s=self.call('--range','1-2,6')
+        self.assertNotIn('邮箱',s);self.assertIn('后续',s)
+        self.call('--range','3-1',fail=True)
+    def test_stats(self):
+        with self.path.open('ab') as f:f.write(b'{')
+        s=json.loads(self.call('--stats'))
+        self.assertEqual((s['turns'],s['invalid']),(6,1))
+    def test_preview(self):
+        self.assertIn('page 1/',self.call('--inspect'))
+        self.assertIn('REVIEW ONLY',self.call('--review'))
+    def test_budget(self):
+        self.make(self.sid,['长文本'*3000,'下一步'*2000])
+        s=self.call('--budget','800')
+        self.assertIn('截断',s)
+        self.assertLessEqual(len(s.encode()),800)
+    def test_bad_id(self):
+        self.call(sid='../x',fail=True)
+        self.call(sid=str(uuid.uuid4()),fail=True)
+        self.path.write_text('{}\n')
+        self.call(fail=True)
+    def test_redaction(self):
+        self.make(self.sid,['Authorization: Bearer secretData','password=secretData'])
+        self.assertNotIn('secretData',self.call())
+    def test_chain(self):
+        b=str(uuid.uuid4())
+        self.make(b,['$handoff '+self.sid,'other'])
+        self.assertNotIn('订单统计',self.call(sid=b))
+        self.assertIn('订单统计',self.call('--chain',sid=b))
+        self.make(self.sid,['$handoff '+b])
+        self.call('--chain',fail=True)
+    def test_compacted(self):
+        with self.path.open('a') as f:
+            print(json.dumps(dict(type='compacted',payload=dict(replacement_history=[dict(encrypted_content='NOT_ALLOWED')]))),file=f)
+        self.assertEqual(json.loads(self.call('--stats'))['compactions'],1)
+        self.assertIn('订单统计',self.call())
+if __name__=='__main__':unittest.main()
+
