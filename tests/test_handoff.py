@@ -8,6 +8,8 @@ sys.path.insert(0,str(SCRIPT.parent))
 import handoff
 import offline_tokens
 import pairing
+import rollout_io
+import io
 
 class Test(unittest.TestCase):
     def setUp(self):
@@ -65,6 +67,79 @@ class Test(unittest.TestCase):
         for text in (tag+'\n继续说明',tag[:-1],'示例 '+tag,'<oai-mem-citation>正文</oai-mem-citation>'):
             self.assertEqual(handoff.clean_text('A',text),text)
         self.assertEqual(handoff.clean_text('U',tag),tag)
+
+    def test_default_budget(self):
+        self.make(self.sid,['中文开发记录'*2800])
+        default=self.call()
+        self.assertEqual(default,self.call('--budget','24000'))
+        self.assertNotIn('部分内容已裁剪',default)
+        self.assertIn('部分内容已裁剪',self.call('--budget','8000'))
+        self.make(self.sid,['长文本'*16000])
+        out=self.call()
+        self.assertIn('部分内容已裁剪',out)
+        self.assertLessEqual(offline_tokens.load_counter()(out),24000)
+
+    def test_zstd_rollout(self):
+        # Single-segment frames with raw blocks also work on Python 3.10.
+        def frame(data):
+            return (b'\x28\xb5\x2f\xfd\xa0'+len(data).to_bytes(4,'little')
+                    +(len(data)*8+1).to_bytes(3,'little')+data)
+        plain=self.path.read_bytes()
+        expected=self.call()
+        path=self.path.with_suffix('.jsonl.zst')
+        packed=frame(plain[:117])+frame(plain[117:])
+        path.write_bytes(packed)
+        self.call(fail=True)  # ambiguous even when both files have the same text
+        self.path.unlink()
+        path.with_suffix('.zst.bak').write_bytes(b'ignored')
+        if rollout_io.zstd is None:
+            try:
+                with rollout_io.open_rollout(path) as stream:stream.read()
+            except ValueError as exc:
+                if str(exc)==rollout_io.NO_DECODER:self.skipTest(str(exc))
+                raise
+        self.assertEqual(self.call(),expected)
+        self.assertEqual(self.call('--budget','24000'),expected)
+        self.assertEqual(json.loads(self.call('--stats'))['bytes'],len(packed))
+        self.assertEqual(path.read_bytes(),packed)
+        # Truncation after valid messages must not return partial history.
+        path.write_bytes(packed[:-2])
+        self.call(fail=True)
+        path.write_bytes(b'not zstandard')
+        self.call(fail=True)
+        path.write_bytes(frame(plain.replace(self.sid.encode(),str(uuid.uuid4()).encode())))
+        self.call(fail=True)
+        path.write_bytes(packed)
+        archive=self.root/'archived_sessions'
+        archive.mkdir()
+        path.rename(archive/path.name)
+        self.assertEqual(self.call(),expected)
+
+    def test_no_decoder(self):
+        path=self.path.with_suffix('.jsonl.zst')
+        path.write_bytes(b'bad')
+        with patch.object(rollout_io,'zstd',None),patch.object(rollout_io,'_libraries',return_value=[]):
+            with self.assertRaisesRegex(ValueError,'3.14'):
+                with rollout_io.open_rollout(path):pass
+
+    def test_native_stream(self):
+        # Actual compressed blocks, including output larger than the buffer.
+        raw=b'alpha beta gamma\n'*20000
+        data=bytes.fromhex('28b52ffda020300500cc000088616c70686120626574612067616d6d610a'
+                           '0100d9ff299f4b4c000008700100fcff3910024d0000086101001c30391002')
+        if rollout_io.zstd is not None:
+            noise=os.urandom(150000)
+            raw+=noise
+            data+=rollout_io.zstd.compress(noise)
+        try:
+            with rollout_io._native_reader(io.BytesIO(data+data)) as stream:
+                self.assertEqual(stream.read(),raw+raw)
+        except ValueError as exc:
+            if str(exc)==rollout_io.NO_DECODER:self.skipTest(str(exc))
+            raise
+        for bad in (b'',b'invalid',data[:-1],data+data[:-1]):
+            with self.assertRaises(ValueError):
+                with rollout_io._native_reader(io.BytesIO(bad)) as stream:stream.read()
 
     def test_link(self):
         b=self.path.read_bytes()

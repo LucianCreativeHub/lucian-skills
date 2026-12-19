@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dataclasses import dataclass
 from pairing import improve
+from rollout_io import open_rollout
 
 UUID = r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
 LINK = r'(?:codex://threads/)?(' + UUID + r')'
@@ -46,7 +47,8 @@ def locate(root,sid):
     for name in ('sessions','archived_sessions'):
         base=root/name
         if not base.is_dir() or base.is_symlink(): continue
-        for f in base.rglob('rollout-*-'+sid+'.jsonl'):
+        for f in base.rglob('rollout-*-'+sid+'.jsonl*'):
+            if not f.name.lower().endswith(('-'+sid+'.jsonl','-'+sid+'.jsonl.zst')):continue
             if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(base.resolve()):
                 hits.append(f)
     if len(hits)!=1: raise ValueError(f'{sid} 匹配 {len(hits)} 个文件，需要唯一匹配')
@@ -63,7 +65,7 @@ def read(root,sid):
     f=locate(root,sid)
     raw=[]; users=[]; fallback=[]; retained={}; usage={}; seen=set()
     turn=bad=compact=last=0
-    with f.open('rb') as stream:
+    with open_rollout(f) as stream:
         meta=json.loads(stream.readline())
         if meta.get('type')!='session_meta' or meta['payload'].get('id')!=sid:
             raise ValueError('会话元数据不匹配')
@@ -221,7 +223,7 @@ def render(sid,data,q,count,mode):
 def main():
     ap=argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument('id');ap.add_argument('topic',nargs='?',default='')
-    ap.add_argument('--budget',type=int,default=8000);ap.add_argument('--range')
+    ap.add_argument('--budget',type=int,default=24000);ap.add_argument('--range')
     ap.add_argument('--page',type=int,default=1)
     for flag in ('inspect','stats','review','chain','followups'):ap.add_argument('--'+flag,action='store_true')
     q=ap.parse_args()

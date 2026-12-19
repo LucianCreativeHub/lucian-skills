@@ -30,7 +30,7 @@ python -B .\scripts\handoff.py ID --stats
 python -B .\scripts\handoff.py ID --inspect --page 1
 ```
 
-**启用 Skill**　当前交付的是未安装源码。要启用时，将本说明书所在的整个 handoff 目录复制到用户目录的 .agents/skills/ 下，确保最终结构为 ~/.agents/skills/handoff/SKILL.md。若已有同名目录先比较版本，勿覆盖。重新打开 Codex，检查技能列表。日常只需在新会话粘贴以下指令，把 ID 换成完整会话 ID 或 codex://threads/ 开头的原链接。
+**启用 Skill**　已通过 CC Switch 安装的用户只需在应用内更新并启用 Codex。手动安装时，将本说明书所在的整个 handoff 目录复制到用户目录的 .agents/skills/ 下，确保最终结构为 ~/.agents/skills/handoff/SKILL.md。若已有同名目录先比较版本，勿覆盖。重新打开 Codex，检查技能列表。日常只需在新会话粘贴以下指令，把 ID 换成完整会话 ID 或 codex://threads/ 开头的原链接。
 
 ```text
 $handoff ID
@@ -47,7 +47,7 @@ $handoff ID
 | 查单个业务 | `$handoff ID 订单统计` | 按字面短语查找，带前后各一轮。星号标出命中轮次，邻轮可能无关 |
 | 先看目录 | `$handoff ID --inspect --page 2` | 每轮优先显示首条用户消息前 60 字，默认预算下每页 15 轮 |
 | 限定范围 | `$handoff ID --range 1-3,8,20-25` | 闭区间，按本脚本轮次编号，可结合短语进一步过滤 |
-| 缩小输出 | `$handoff ID --budget 4000` | 参数范围 512 至 32000，默认 8000 |
+| 缩小输出 | `$handoff ID --budget 4000` | 参数范围 512 至 32000，默认 24000 |
 | 连续交接 | `$handoff ID --chain` | 明确授权向前查最多三次，当前和上游平均分配预算 |
 | 只看统计 | `$handoff ID --stats` | 不输出正文。input、cached 来自最后一份累计记录，缺失为 null |
 
@@ -59,6 +59,12 @@ $handoff ID
 - 用 `$handoff ID --followups --range 8 --review` 查看该轮的需求、补充和回复。仍受预算限制。只统计消息条数，无法判断补充是否属于纠正。
 - `--stats` 中 `followup_turns` 和 `followups` 分别为筛选后的多输入轮数和追加消息数。缺少轮次事件时按用户消息分轮，无法识别同轮追加。
 - `--followups` 先限定多输入轮，再应用范围和关键词。没有匹配就停止，不能与 `--chain` 合用。
+
+### 支持哪些会话文件？
+
+普通目录和归档目录均支持 .jsonl 及 .jsonl.zst。压缩文件直接流式解压，不生成明文副本。--stats 的 bytes 表示磁盘文件大小。若同一 ID 找到多份文件，脚本会停止，避免读错版本。压缩数据损坏或截断时请检查源文件。
+
+推荐使用包含 compression.zstd 的 Python 3.14+。使用 Python 3.10 至 3.13 时，普通 JSONL 仍可直接读取。压缩记录会尝试本机 libzstd（包括 Windows 常见 Git 安装目录、macOS Homebrew 默认目录和 Linux 系统库）。找不到解压库时，请改用带 compression.zstd 的 Python 3.14+。脚本不会联网安装依赖。
 
 ### 为什么继续直接读取 JSONL？
 
@@ -81,6 +87,8 @@ $handoff ID
 只有配对组数增加、完整问答组总数不减少且最终输出不超预算时，才采用新结果。个别原来的完整回复仍可能变为节选。配对仅依据顺序，关键词规则也可能遗漏限制条件。需要确认执行结果时，用 `$handoff ID --range 8 --review` 核对相应轮次，并按需调整预算。
 
 ### 如何计算预算？
+
+默认总预算为 24,000，包含消息标签。短会话按实际长度输出。需要减少带入的历史内容时，可显式指定 --budget 8000。
 
 1.2 内置 [o200k_base 词表](THIRD_PARTY.md) 和纯 Python 计数器，普通文本按 o200k 计数。无需安装 tiktoken 或下载词表。完整输出（含标签）在预算内时保留全部选中的有效对话。相同预算下，原先按字节裁剪的环境可能带入更多内容。不同模型编码、Python 的 Unicode 版本可能造成计数差异。
 
