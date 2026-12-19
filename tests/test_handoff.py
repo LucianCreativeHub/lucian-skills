@@ -68,6 +68,26 @@ class Test(unittest.TestCase):
         self.assertIn('订单统计',self.call('--chain',sid=b))
         self.make(self.sid,['$handoff '+b])
         self.call('--chain',fail=True)
+    def test_followups(self):
+        with self.path.open('a',encoding='utf8') as f:
+            for i,text in [(11,'追加要求'),(11,'追加要求'),(12,'不能删除')]:
+                item=dict(type='UserMessage',id=i,content=[dict(text=text)])
+                print(json.dumps(dict(type='event_msg',payload=dict(type='item_completed',item=item))),file=f)
+        s=self.call('--followups')
+        self.assertEqual(s.count('追加要求'),1)
+        self.assertIn('后续',s)
+        self.assertIn('不能删除',s)
+        self.assertNotIn('订单统计',s)
+        self.assertIn('T6 U (+2)',self.call('--inspect','--followups'))
+        stats=json.loads(self.call('追加要求','--stats','--followups'))
+        self.assertEqual((stats['followup_turns'],stats['followups'],stats['selected']),(1,2,4))
+        self.call('--followups','--range','1-5',fail=True)
+
+    def test_no_followups(self):
+        self.call('--followups',fail=True)
+        self.call('--followups','--chain',fail=True)
+        self.assertEqual(json.loads(self.call('--stats'))['followups'],0)
+
     def test_compacted(self):
         with self.path.open('a') as f:
             print(json.dumps(dict(type='compacted',payload=dict(replacement_history=[dict(encrypted_content='NOT_ALLOWED')]))),file=f)

@@ -13,6 +13,8 @@
 
 在新会话中通过 UUID 或 `codex://threads/` 链接提取本机历史对话。无需在旧会话里额外发起总结请求。支持关键词、轮次范围和输出预算。需要 Python 3.10 或更高版本。
 
+1.1 新增 `$handoff ID --followups --inspect`，可以快速定位同一轮里追加过要求的对话。
+
 ### 安装
 
 - 使用 CC Switch 时，添加仓库 `LucianCreativeHub/lucian-skills`，选择 `main` 分支，安装 `handoff` 并启用 Codex。

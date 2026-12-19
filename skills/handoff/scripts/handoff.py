@@ -1,4 +1,5 @@
 """Read-only extraction of local Codex conversations. Python 3.10+."""
+from collections import Counter
 import argparse, json, os, re, sys
 from pathlib import Path
 
@@ -112,7 +113,13 @@ def ranges(s):
         out.append((a,end))
     return out
 
+def user_counts(msgs):
+    return Counter(m.t for m in msgs if m.role=='U')
+
 def select(msgs,q):
+    if q.followups:
+        counts=user_counts(msgs)
+        msgs=[m for m in msgs if counts[m.t]>1]
     if q.range:
         seg=ranges(q.range)
         msgs=[m for m in msgs if any(a<=m.t<=b for a,b in seg)]
@@ -128,17 +135,20 @@ def render(sid,data,q,count,mode):
     msgs,stats,last,extra=data
     msgs,hits=select(msgs,q)
     if q.stats:
-        return json.dumps(dict(stats,selected=len(msgs),units=mode,
+        counts=user_counts(msgs)
+        return json.dumps(dict(stats,followup_turns=sum(n>1 for n in counts.values()),
+            followups=sum(n-1 for n in counts.values()),selected=len(msgs),units=mode,
             text_units=sum(count(m.text) for m in msgs)),ensure_ascii=False)
     if q.inspect:
+        counts=user_counts(msgs)
         rows={}
         for m in msgs:
             if m.role=='U' or m.t not in rows:rows.setdefault(m.t,m)
-        size=min(15,max(1,(q.budget-80)//260))
+        size=min(15,max(1,(q.budget-80)//280))
         start=(q.page-1)*size
         page=list(rows.values())[start:start+size]
         if not page:raise ValueError('索引页不存在')
-        return f'page {q.page}/{(len(rows)+size-1)//size}\n'+'\n'.join(f'T{m.t} {m.role} '+ ' '.join(m.text.split())[:60] for m in page)
+        return f'page {q.page}/{(len(rows)+size-1)//size}\n'+'\n'.join(f'T{m.t} {m.role}' + (f' (+{counts[m.t]-1})' if counts[m.t]>1 else '') + ' '+ ' '.join(m.text.split())[:60] for m in page)
     header=f'{sid} | {mode} | {stats["turns"]} turns | invalid lines {stats["invalid"]} | historical excerpts only; gaps possible\n'
     if hits:header+='* = literal match turn, adjacent turns uncertain\n'
     if q.review:header+='REVIEW ONLY\n'
@@ -191,11 +201,11 @@ def main():
     ap.add_argument('id');ap.add_argument('topic',nargs='?',default='')
     ap.add_argument('--budget',type=int,default=8000);ap.add_argument('--range')
     ap.add_argument('--page',type=int,default=1)
-    for flag in ('inspect','stats','review','chain'):ap.add_argument('--'+flag,action='store_true')
+    for flag in ('inspect','stats','review','chain','followups'):ap.add_argument('--'+flag,action='store_true')
     q=ap.parse_args()
     match=re.fullmatch(LINK,q.id)
     if not match or not 512<=q.budget<=32000 or q.page<1:ap.error('检查 UUID、页码和预算 512–32000')
-    if sum([q.stats,q.inspect,q.chain])>1 or (q.chain and (q.topic or q.range)):
+    if sum([q.stats,q.inspect,q.chain])>1 or (q.chain and (q.topic or q.range or q.followups)):
         ap.error('chain 单独使用，不与筛选、索引或统计组合')
     root=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex').expanduser().resolve()
     sid=match[1].lower();mode,count=counter();sources={}
