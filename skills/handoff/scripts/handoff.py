@@ -15,6 +15,31 @@ def mask(s):
     s = re.sub(r'''(?im)(["']?(?:authorization|cookie|set-cookie|password|passwd|pwd|secret|api[_-]?key|(?:access[_-]?)?token|mysql_root_password)["']?\s*[:=]\s*).*''',r'\1[REDACTED]',s)
     return re.sub(r'(?i)\b(?:sk-[\w-]{12,}|gh[pousr]_[\w-]{16,}|bearer\s+\S+|[a-z\d+/]{300,}={0,2})','[REDACTED]',s)
 
+FILE_HEADER = re.compile(
+    r'(?m)^# Files (?:mentioned|pasted) by the user:[ \t]*\r?\n'
+    r'(?=(?:[ \t]*\r?\n)*## [^\r\n]+: (?:[A-Za-z]:[\\/]|/|\\\\))')
+MEMORY_BLOCK = re.compile(
+    r'<citation_entries>.*?</citation_entries>\s*'
+    r'<rollout_ids>.*?</rollout_ids>', re.S)
+
+def clean_text(role,text):
+    text=text.strip()
+    if role=='A':
+        body,tag,tail=text.rpartition('<oai-mem-citation>')
+        end='</oai-mem-citation>'
+        if (tag and (not body or body.endswith('\n')) and tail.endswith(end)
+                and MEMORY_BLOCK.fullmatch(tail[:-len(end)].strip())):
+            text=body.rstrip()
+    elif FILE_HEADER.search(text):
+        # Preserve quoted examples in Markdown code fences.
+        def strip_header(match):
+            before=text[:match.start()]
+            if before.count('```')%2 or before.count('~~~')%2:
+                return match.group()
+            return ''
+        text=FILE_HEADER.sub(strip_header,text).strip()
+    return mask(text)
+
 def locate(root,sid):
     hits=[]
     for name in ('sessions','archived_sessions'):
@@ -63,7 +88,9 @@ def read(root,sid):
                     if mid:seen.add(mid)
                     group=users; role='U'; parts=item.get('content',[])
                 elif typ=='user_message':
-                    fallback.append(Msg(turn,'U',mask(p.get('message') or ''),n));continue
+                    s=clean_text('U',p.get('message') or '')
+                    if s:fallback.append(Msg(turn,'U',s,n))
+                    continue
                 else:continue
             elif kind=='response_item' and typ=='message':
                 role=p.get('role')
@@ -75,14 +102,15 @@ def read(root,sid):
             else:continue
             s=''.join(i.get('text') or '' for i in parts if isinstance(i,dict))
             if s.strip() and not (group is raw and role=='U' and CONTROL.match(s)):
-                group.append(Msg(turn,role,mask(s.strip()),n))
+                s=clean_text(role,s)
+                if s:group.append(Msg(turn,role,s,n))
     msgs=sorted((users or fallback or [m for m in raw if m.role=='U'])+[m for m in raw if m.role=='A'],key=lambda m:m.seq)
     if not msgs:raise ValueError('无可识别对话，请检查记录格式')
     if not turn:
         for m in msgs:
             if m.role=='U':turn+=1
             m.t=max(1,turn)
-    extra={mask(x['text'].strip()) for key in ('user_messages','assistant_messages')
+    extra={clean_text('U' if key=='user_messages' else 'A',x['text']) for key in ('user_messages','assistant_messages')
            for x in retained.get(key,[]) if x.get('text') and x.get('phase','final_answer')=='final_answer'}
     return msgs,dict(turns=turn,bytes=f.stat().st_size,compactions=compact,invalid=bad,
         users=sum(m.role=='U' for m in msgs),answers=sum(m.role=='A' for m in msgs),

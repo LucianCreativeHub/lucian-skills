@@ -35,6 +35,36 @@ class Test(unittest.TestCase):
         out=p.stdout.decode()
         self.assertNotIn('NOT_ALLOWED',out)
         return out
+    def test_attachment_headers(self):
+        for name in ('mentioned','pasted'):
+            title='# Files '+name+' by the user:'
+            files='## report.txt: C:\\docs\\report.txt\n\n## My request:\n检查附件'
+            self.make(self.sid,[title+'\r\n\r\n'+files])
+            out=self.call()
+            self.assertNotIn(title,out)
+            self.assertIn('检查附件',out)
+            self.assertIn('report.txt',out)
+            self.assertNotIn(title,self.call('--inspect'))
+            self.call(title,fail=True)
+            self.assertEqual(handoff.clean_text('U',title+'\n说明'),title+'\n说明')
+            example='~~~\n'+title+'\n'+files+'\n~~~'
+            self.assertEqual(handoff.clean_text('U',example),example)
+            self.assertEqual(handoff.clean_text('A',title+'\n'+files),title+'\n'+files)
+
+    def test_memory_metadata(self):
+        tag=('<oai-mem-citation>\n<citation_entries>NOT_ALLOWED</citation_entries>\n'
+             '<rollout_ids>example</rollout_ids>\n</oai-mem-citation>')
+        with self.path.open('a',encoding='utf8') as f:
+            for text in ('业务结论\n'+tag,tag):
+                print(json.dumps(dict(type='response_item',payload=dict(type='message',
+                    role='assistant',phase='final_answer',content=[dict(text=text)]))),file=f)
+        self.assertIn('业务结论',self.call())
+        self.assertEqual(json.loads(self.call('--stats'))['answers'],7)
+        self.call('NOT_ALLOWED',fail=True)
+        for text in (tag+'\n继续说明',tag[:-1],'示例 '+tag,'<oai-mem-citation>正文</oai-mem-citation>'):
+            self.assertEqual(handoff.clean_text('A',text),text)
+        self.assertEqual(handoff.clean_text('U',tag),tag)
+
     def test_link(self):
         b=self.path.read_bytes()
         self.assertEqual(self.call(sid='codex://threads/'+self.sid).count('订单统计'),1)
