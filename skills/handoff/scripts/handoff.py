@@ -4,6 +4,7 @@ import argparse, json, os, re, sys
 from pathlib import Path
 
 from dataclasses import dataclass
+from pairing import improve
 
 UUID = r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
 LINK = r'(?:codex://threads/)?(' + UUID + r')'
@@ -172,8 +173,8 @@ def render(sid,data,q,count,mode):
     header=f'{sid} | {mode} | {stats["turns"]} turns | invalid lines {stats["invalid"]} | historical excerpts only; gaps possible\n'
     if hits:header+='* = literal match turn, adjacent turns uncertain\n'
     if q.review:header+='REVIEW ONLY\n'
-    def line(m):
-        return f'[T{m.t}{ "*" if m.t in hits else ""} {m.role}] '+json.dumps(m.text,ensure_ascii=False)+'\n'
+    def line(m,text=None):
+        return f'[T{m.t}{ "*" if m.t in hits else ""} {m.role}] '+json.dumps(m.text if text is None else text,ensure_ascii=False)+'\n'
     alltext=header+''.join(map(line,msgs))
     if len(alltext)<=q.budget*16 and count(alltext)<=q.budget:return alltext.rstrip()
     header+='[部分内容已裁剪]\n'
@@ -181,18 +182,18 @@ def render(sid,data,q,count,mode):
     def put(m,cap,override=False):
         nonlocal left
         if m.seq in chosen or left<36:return
-        s=line(m);limit=min(left,cap)
+        text=m.text;s=line(m);limit=min(left,cap)
         if count(s)>limit:
             if not override or limit<60:return
             lo=0;hi=len(m.text)
             while lo+1<hi:
                 mid=(lo+hi)//2
                 piece=m.text[:(mid+1)//2]+'…[截断]…'+m.text[len(m.text)-mid//2:]
-                part=line(Msg(m.t,m.role,piece,m.seq))
-                if count(part)<=limit:lo=mid;s=part
+                part=line(m,piece)
+                if count(part)<=limit:lo=mid;s=part;text=piece
                 else:hi=mid
         cost=count(s)
-        if cost<=limit:chosen[m.seq]=s;left-=cost
+        if cost<=limit:chosen[m.seq]=text;left-=cost
     rev=msgs[::-1]
     exact=[m for m in msgs if m.t in hits] or msgs
     for role in ('U','A'):
@@ -214,7 +215,8 @@ def render(sid,data,q,count,mode):
         for m in rev:
             if m.role=="A" and PRIORITY.search(m.text):put(m,left)
     for m in rev:put(m,left)
-    return (header+''.join(chosen[k] for k in sorted(chosen))).rstrip()
+    chosen=improve(msgs,chosen,line,header,q.budget,count,hits)
+    return (header+''.join(line(m,chosen[m.seq]) for m in msgs if m.seq in chosen)).rstrip()
 
 def main():
     ap=argparse.ArgumentParser(allow_abbrev=False)

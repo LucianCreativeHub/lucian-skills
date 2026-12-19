@@ -7,6 +7,7 @@ SCRIPT=Path(__file__).resolve().parents[1]/'skills/handoff/scripts/handoff.py'
 sys.path.insert(0,str(SCRIPT.parent))
 import handoff
 import offline_tokens
+import pairing
 
 class Test(unittest.TestCase):
     def setUp(self):
@@ -112,6 +113,18 @@ class Test(unittest.TestCase):
                 mode,count=handoff.counter()
                 self.assertEqual(mode,'utf8-upper')
                 self.assertEqual(count('中文'),6)
+    def test_cli_pairs_excerpts_in_range(self):
+        # The first answer cannot fit. Its conclusion and caveat can.
+        text='过程细节'*1000+'\n\n单元测试已经通过，尚未发布到生产环境。'
+        raw=self.path.read_text('utf8').replace('"reply0"',json.dumps(text))
+        self.path.write_text(raw,'utf8')
+        s=self.call('--budget','512','--range','1-5','--review')
+        self.assertIn('REVIEW ONLY',s)
+        self.assertIn('[T1 A] "[节选] 单元测试已经通过，尚未发布到生产环境。"',s)
+        self.assertNotIn('reply5',s)
+        self.assertLessEqual(offline_tokens.load_counter()(s),512)
+        self.assertNotIn('[节选]',self.call('--budget','32000'))
+
     def test_bad_id(self):
         self.call(sid='../x',fail=True)
         self.call(sid=str(uuid.uuid4()),fail=True)
@@ -152,5 +165,59 @@ class Test(unittest.TestCase):
             print(json.dumps(dict(type='compacted',payload=dict(replacement_history=[dict(encrypted_content='NOT_ALLOWED')]))),file=f)
         self.assertEqual(json.loads(self.call('--stats'))['compactions'],1)
         self.assertIn('订单统计',self.call())
+
+class PairingTests(unittest.TestCase):
+    def test_order_and_boundaries(self):
+        msgs=[handoff.Msg(t,r,'same',i) for i,(t,r) in enumerate(
+              [(1,'U'),(1,'U'),(1,'A'),(1,'U'),(1,'A'),(1,'A'),(1,'U'),(2,'A')])]
+        self.assertEqual(pairing.answer_groups(msgs),{2:[0,1],4:[3]})
+
+    def test_excerpt_warnings_and_code(self):
+        warning='尚未发布，仍需确认。'
+        text='背景'*150+'\n\n~~~python\nprint(123)\n~~~\n\n'+warning
+        self.assertEqual(pairing.excerpt(text,48,len),'[节选] '+warning)
+        self.assertIsNone(pairing.excerpt(text+'\n\n~~~\n未验证',48,len))
+        self.assertIsNone(pairing.excerpt(text+'\n\n失败'+'x'*100,48,len))
+        self.assertIsNone(pairing.excerpt(text+'\n\n| 未提交 |',48,len))
+        self.assertIsNone(pairing.excerpt('背景'*100,48,len))
+
+    def test_followups_atomic_and_topic_protection(self):
+        msgs=[handoff.Msg(1,'U','original',1),handoff.Msg(1,'U','correction',2),
+              handoff.Msg(1,'A','x'*200+'\n\n已经完成，但尚未发布。',3)]
+        baseline={1:'original'}
+        def run(budget,hits):
+            return pairing.improve(msgs,baseline,lambda m,s:s+'\n','',budget,len,hits)
+        self.assertEqual(run(20,set()),baseline)
+        self.assertEqual(run(90,{1}),baseline)
+        result=run(90,set())
+        self.assertEqual(result[2],'correction')
+        self.assertIn('尚未发布',result[3])
+        self.assertTrue(result[3].startswith('[节选]'))
+        self.assertEqual(baseline,{1:'original'})
+
+    def test_no_trade_of_full_pair_for_two_fragments(self):
+        text='x'*200+'\n\n已经完成，但尚未发布。'
+        msgs=[handoff.Msg(i,'U' if r==0 else 'A','u' if r==0 else text,2*i+r)
+              for i in range(6) for r in range(2)]
+        baseline={m.seq:m.text for m in msgs if m.seq not in (3,5)}
+        result=pairing.improve(msgs,baseline,lambda m,s:s+'\n','',
+                               sum(len(s)+1 for s in baseline.values()),len,set())
+        self.assertEqual(result,baseline)
+
+    def test_keep_recent_and_improve(self):
+        text='x'*200+'\n\n已经完成，但尚未发布。'
+        msgs=[handoff.Msg(i,'U' if r==0 else 'A','u' if r==0 else text,2*i+r)
+              for i in range(6) for r in range(2)]
+        msgs[3].text='已验证'
+        baseline={m.seq:m.text for m in msgs if m.seq not in (3,5)}
+        budget=sum(len(s)+1 for s in baseline.values())
+        result=pairing.improve(msgs,baseline,lambda m,s:s+'\n','',budget,len,set())
+        self.assertTrue(result.keys()>=baseline.keys())
+        self.assertEqual(result[3],'已验证')
+        self.assertIn('尚未发布',result[5])
+        self.assertLessEqual(sum(len(s)+1 for s in result.values()),budget)
+        for i in [7,9,11]:
+            self.assertEqual(result[i],text)
+
 if __name__=='__main__':unittest.main()
 
