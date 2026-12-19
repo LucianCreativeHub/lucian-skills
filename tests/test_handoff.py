@@ -1,7 +1,13 @@
 import json,os,subprocess,sys,tempfile,unittest,uuid
 from pathlib import Path
 
+from unittest.mock import patch
+
 SCRIPT=Path(__file__).resolve().parents[1]/'skills/handoff/scripts/handoff.py'
+sys.path.insert(0,str(SCRIPT.parent))
+import handoff
+import offline_tokens
+
 class Test(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -24,7 +30,7 @@ class Test(unittest.TestCase):
                 emit('response_item',type='message',role='assistant',phase='final_answer',content=[dict(text='reply'+str(n))])
         return p
     def call(self,*args,sid=None,fail=False):
-        p=subprocess.run([sys.executable,'-B',str(SCRIPT),sid or self.sid,*args],env=dict(os.environ,CODEX_HOME=str(self.root)),capture_output=True)
+        p=subprocess.run([sys.executable,'-B','-S',str(SCRIPT),sid or self.sid,*args],env=dict(os.environ,CODEX_HOME=str(self.root)),capture_output=True)
         self.assertEqual(p.returncode!=0,fail,p.stderr)
         out=p.stdout.decode()
         self.assertNotIn('NOT_ALLOWED',out)
@@ -52,7 +58,30 @@ class Test(unittest.TestCase):
         self.make(self.sid,['长文本'*3000,'下一步'*2000])
         s=self.call('--budget','800')
         self.assertIn('截断',s)
-        self.assertLessEqual(len(s.encode()),800)
+        self.assertLessEqual(offline_tokens.load_counter()(s),800)
+    def test_offline_full(self):
+        text='中文开发记录'*600
+        self.make(self.sid,[text])
+        out=self.call()
+        self.assertGreater(len(out.encode()),8000)
+        self.assertIn(text,out)
+        self.assertNotIn('部分内容已裁剪',out)
+        self.assertEqual(json.loads(self.call('--stats'))['units'],'o200k')
+    def test_offline_vectors(self):
+        count=offline_tokens.load_counter()
+        for text,expected in [('',0),('a'*10000,1250),(' '*8000,63),('👍'*500,500),
+                ("don't I'LL I'd 订单详情 API.getURL() 中文𠮷",16),('<|endoftext|>',7),
+                ('SELECT * FROM 商品 WHERE id=123456789;\r\n',11)]:
+            self.assertEqual(count(text),expected)
+    def test_bad_vocab(self):
+        data=self.root/'bad.zlib'
+        with patch.object(offline_tokens,'DATA',data):
+            for missing in (True,False):
+                if not missing:data.write_bytes(b'invalid')
+                offline_tokens.load_counter.cache_clear()
+                mode,count=handoff.counter()
+                self.assertEqual(mode,'utf8-upper')
+                self.assertEqual(count('中文'),6)
     def test_bad_id(self):
         self.call(sid='../x',fail=True)
         self.call(sid=str(uuid.uuid4()),fail=True)

@@ -89,20 +89,12 @@ def read(root,sid):
         input=usage.get('input_tokens'),cached=usage.get('cached_input_tokens')),last,extra
 
 def counter():
-    # Never request a vocabulary over the network.
     try:
-        import tiktoken, tempfile
-        cache=Path(os.environ.get('TIKTOKEN_CACHE_DIR') or tempfile.gettempdir()+'/data-gym-cache')
-        import hashlib
-        key=hashlib.sha1(b'https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken').hexdigest()
-        if (cache/key).is_file() and os.environ.get('TIKTOKEN_CACHE_DIR')!='' and not os.environ.get('DATA_GYM_CACHE_DIR'):
-            import tiktoken.load
-            def offline(*args,**kwargs):raise OSError('offline')
-            tiktoken.load.read_file=offline
-            enc=tiktoken.get_encoding('o200k_base')
-            return 'o200k',lambda x:len(enc.encode_ordinary(x))
-    except (ImportError,ValueError,OSError,AttributeError):pass
-    return 'utf8-upper',lambda x:len(x.encode('utf8'))
+        from offline_tokens import load_counter
+        return 'o200k',load_counter()
+    except (ImportError,OSError,ValueError):
+        return 'utf8-upper',lambda x:len(x.encode('utf8'))
+
 
 def ranges(s):
     out=[]
