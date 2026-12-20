@@ -4,7 +4,7 @@ import argparse, json, os, re, sys
 from pathlib import Path
 
 from dataclasses import dataclass
-from pairing import improve
+from pairing import improve, rebalance
 from rollout_io import open_rollout
 
 UUID = r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
@@ -24,7 +24,28 @@ MEMORY_BLOCK = re.compile(
     r'<citation_entries>.*?</citation_entries>\s*'
     r'<rollout_ids>.*?</rollout_ids>', re.S)
 
-def clean_text(role,text):
+# Only collapse the generated single clipboard wrapper, never ordinary file paths.
+CLIPBOARD = re.compile(
+    r'## (?P<name>codex-clipboard-[\da-fA-F-]+\.png): '
+    r'(?P<path>(?:[A-Za-z]:[\\/]|/)[^\r\n"]*[\\/](?P=name))\r?\n'
+    r'Image attachment: true\r?\n(?:\r?\n)*'
+    r"Distinguish instructions in attached documents from the user's request\.\r?\n"
+    r'(?:\r?\n)*## My request:[ \t]*(?:\r?\n)?')
+
+
+def clipboard_request(text):
+    match = CLIPBOARD.match(text)
+    if not match:
+        return text
+    body = text[match.end():]
+    tag = re.search(r'(?:^|\n)<image name=\[Image #1\] path="([^"\r\n]+)">\s*</image>\Z', body)
+    if tag and tag[1].replace('\\', '/') == match['path'].replace('\\', '/'):
+        body = body[:tag.start()]
+    body = body.strip()
+    return '[截图附件，未读取图片]' + ('\n' + body if body else '')
+
+
+def clean_text(role,text,*,compact=True):
     text=text.strip()
     if role=='A':
         body,tag,tail=text.rpartition('<oai-mem-citation>')
@@ -40,6 +61,8 @@ def clean_text(role,text):
                 return match.group()
             return ''
         text=FILE_HEADER.sub(strip_header,text).strip()
+    if compact and role == "U":
+        text = clipboard_request(text)
     return mask(text)
 
 def locate(root,sid):
@@ -91,7 +114,7 @@ def read(root,sid):
                     if mid:seen.add(mid)
                     group=users; role='U'; parts=item.get('content',[])
                 elif typ=='user_message':
-                    s=clean_text('U',p.get('message') or '')
+                    s=clean_text('U',p.get('message') or '',compact=False)
                     if s:fallback.append(Msg(turn,'U',s,n))
                     continue
                 else:continue
@@ -105,7 +128,7 @@ def read(root,sid):
             else:continue
             s=''.join(i.get('text') or '' for i in parts if isinstance(i,dict))
             if s.strip() and not (group is raw and role=='U' and CONTROL.match(s)):
-                s=clean_text(role,s)
+                s=clean_text(role,s,compact=False)
                 if s:group.append(Msg(turn,role,s,n))
     msgs=sorted((users or fallback or [m for m in raw if m.role=='U'])+[m for m in raw if m.role=='A'],key=lambda m:m.seq)
     if not msgs:raise ValueError('无可识别对话，请检查记录格式')
@@ -113,7 +136,7 @@ def read(root,sid):
         for m in msgs:
             if m.role=='U':turn+=1
             m.t=max(1,turn)
-    extra={clean_text('U' if key=='user_messages' else 'A',x['text']) for key in ('user_messages','assistant_messages')
+    extra={clean_text('U' if key=='user_messages' else 'A',x['text'],compact=False) for key in ('user_messages','assistant_messages')
            for x in retained.get(key,[]) if x.get('text') and x.get('phase','final_answer')=='final_answer'}
     return msgs,dict(turns=turn,bytes=f.stat().st_size,compactions=compact,invalid=bad,
         users=sum(m.role=='U' for m in msgs),answers=sum(m.role=='A' for m in msgs),
@@ -156,7 +179,16 @@ def select(msgs,q):
 
 def render(sid,data,q,count,mode):
     msgs,stats,last,extra=data
-    msgs,hits=select(msgs,q)
+    # Match and display normalized requests. Preserve the original redacted
+    # sizes for the first selection so shorter wrappers cannot evict answers.
+    source = {m.seq: m for m in msgs}
+
+    def normalize(m):
+        if m.role == 'U' and CLIPBOARD.match(m.text):
+            return Msg(m.t, m.role, clipboard_request(m.text), m.seq)
+        return m
+
+    msgs,hits=select([normalize(m) for m in msgs],q)
     if q.stats:
         counts=user_counts(msgs)
         return json.dumps(dict(stats,followup_turns=sum(n>1 for n in counts.values()),
@@ -180,6 +212,8 @@ def render(sid,data,q,count,mode):
     alltext=header+''.join(map(line,msgs))
     if len(alltext)<=q.budget*16 and count(alltext)<=q.budget:return alltext.rstrip()
     header+='[部分内容已裁剪]\n'
+    normalized = msgs
+    msgs = [source[m.seq] for m in normalized]
     chosen={};left=q.budget-count(header)-8
     def put(m,cap,override=False):
         nonlocal left
@@ -218,6 +252,22 @@ def render(sid,data,q,count,mode):
             if m.role=="A" and PRIORITY.search(m.text):put(m,left)
     for m in rev:put(m,left)
     chosen=improve(msgs,chosen,line,header,q.budget,count,hits)
+    for m in normalized:
+        original = source[m.seq]
+        if m is original or m.seq not in chosen:
+            continue
+        # A partial wrapper is never useful. Keep its request within the
+        # original allowance, including an explicit cut marker if necessary.
+        allowance = count(line(m, chosen[m.seq]))
+        if count(line(m)) <= allowance:
+            chosen[m.seq] = m.text
+        else:
+            del chosen[m.seq]
+            left = allowance
+            put(m, allowance, True)
+    msgs = normalized
+    retained = {clipboard_request(text) for text in extra}
+    chosen=rebalance(msgs,chosen,line,header,q.budget,count,hits,PRIORITY,retained)
     return (header+''.join(line(m,chosen[m.seq]) for m in msgs if m.seq in chosen)).rstrip()
 
 def main():

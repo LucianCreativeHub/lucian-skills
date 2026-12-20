@@ -21,6 +21,10 @@
 
 沿用 `$handoff ID`。脚本增加双重上限分段和按批次补取，Skill 优先将每段作为独立工具结果返回。见[传递与验证说明](skills/handoff/README.md#13-分段传递)。分段乱序时按编号还原，缺段按需补取。
 
+### 1.4 实验版
+
+超出预算时优先补齐已有回答对应的用户要求，尽量保留近期结论。自动生成的单张剪贴板截图信息会缩为附件标记和用户请求。详见[选择规则](skills/handoff/README.md#14-实验版)。
+
 ### 安装
 
 - 使用 CC Switch 时，添加仓库 `LucianCreativeHub/lucian-skills`，选择 `main` 分支，安装 `handoff` 并启用 Codex。

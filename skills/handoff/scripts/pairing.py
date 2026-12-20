@@ -167,3 +167,78 @@ def improve(messages, original, line, header, budget, count, hits):
                 and total(rows) <= budget):
             best, best_score = rows, score
     return best
+
+
+def rebalance(messages, baseline, line, header, budget, count, hits, priority, retained=()):
+    """Try full user coverage, or fill gaps without evicting prior selections."""
+    index = {m.seq: m for m in messages}
+    users = [m.seq for m in messages if m.role == 'U']
+    missing = [j for j in users if j not in baseline]
+    if not missing:
+        return baseline
+
+    groups = answer_groups(messages)
+    answers = [m.seq for m in messages if m.role == 'A']
+    selected = baseline.keys() & set(answers)
+    pending = {j for a in selected for j in groups.get(a, ())}
+    costs = {j: count(line(index[j], index[j].text)) for j in missing}
+
+    def total(rows):
+        return count(header + ''.join(line(index[j], rows[j]) for j in sorted(rows)))
+
+    # Keep a unit for source separators when multiple sessions share a budget.
+    free = budget - total(baseline) - 1
+    filled = baseline.copy()
+
+    def rank(j):
+        return (j not in pending, index[j].text not in retained, costs[j], -j)
+
+    for j in sorted(missing, key=rank):
+        if costs[j] <= free:
+            filled[j] = index[j].text
+            free -= costs[j]
+    if filled != baseline and total(filled) > budget:
+        filled = baseline
+    if hits or all(j in filled for j in users):
+        return filled
+
+    # Don't rebuild huge histories or replace a shortened user instruction.
+    if sum(costs.values()) > budget or any(
+            j in baseline and baseline[j] != index[j].text for j in users):
+        return filled
+    recent = set(sorted(selected)[-10:])
+    protected = {j for j in selected if j not in groups or j in recent or baseline[j] != index[j].text
+                 or RISK.search(baseline[j]) or STATUS.search(baseline[j])
+                 or DONE.search(baseline[j]) or priority.search(baseline[j])}
+    fixed = {j: index[j].text for j in users}
+    fixed.update((j, baseline[j]) for j in protected)
+    left = budget - total(fixed) - 1
+    if left < 0 or len(protected) == len(selected):
+        return filled
+
+    available = [j for j in reversed(answers) if j in groups and j not in protected]
+    for j in available:
+        costs[j] = count(line(index[j], index[j].text))
+
+    def quality(rows):
+        full = {j for j, text in rows.items() if text == index[j].text}
+        pairs = [a for a, us in groups.items() if a in rows and full.issuperset(us)]
+        complete = full.intersection(answers)
+        return (len(complete), len(pairs), len(complete.intersection(pairs)),
+                sum(costs[j] for j in complete if j not in protected and j in costs))
+
+    best = filled
+    minimum = quality(filled)
+    for order in (available, sorted(available, key=costs.get)):
+        rows = fixed.copy()
+        remaining = left
+        for j in order:
+            if costs[j] <= remaining:
+                rows[j] = index[j].text
+                remaining -= costs[j]
+        score = quality(rows)
+        if (all(x >= y for x, y in zip(score[:3], minimum[:3]))
+                and 10 * score[3] >= 9 * minimum[3]
+                and (best is filled or score > quality(best)) and total(rows) <= budget):
+            best = rows
+    return best
