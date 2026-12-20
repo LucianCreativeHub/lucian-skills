@@ -7,6 +7,7 @@ SCRIPT=Path(__file__).resolve().parents[1]/'skills/handoff/scripts/handoff.py'
 sys.path.insert(0,str(SCRIPT.parent))
 import handoff
 import offline_tokens
+import delivery
 import pairing
 import rollout_io
 import io
@@ -140,6 +141,55 @@ class Test(unittest.TestCase):
         for bad in (b'',b'invalid',data[:-1],data+data[:-1]):
             with self.assertRaises(ValueError):
                 with rollout_io._native_reader(io.BytesIO(bad)) as stream:stream.read()
+
+    def unpack(self,packet):
+        batch=packet['batch']
+        self.assertEqual(packet['total'],len(packet['parts']))
+        count=offline_tokens.load_counter()
+        bodies=[]
+        for i,(item,check) in enumerate(packet['parts'],1):
+            self.assertEqual(delivery.checksum(item),check)
+            self.assertLessEqual(len(item.encode()),32000)
+            self.assertLessEqual(count(item),8000)
+            key=f"{batch} {i}/{packet['total']}"
+            head=f'<<<H13 {key}>>>\n'
+            mid=f'\n<<<MID {key}>>>\n'
+            end=f'\n<<<END {key}>>>'
+            self.assertTrue(item.startswith(head) and item.endswith(end))
+            self.assertEqual(item.count(mid),1)
+            bodies.append(item[len(head):-len(end)].replace(mid,''))
+        return ''.join(bodies)
+
+    def test_delivery_roundtrip(self):
+        for args in [(),('--review','--range','2-4'),('--stats',),('--inspect',),('分页',)]:
+            packet=json.loads(self.call(*args,'--delivery'))
+            self.assertEqual(self.unpack(packet),self.call(*args))
+        self.assertEqual(packet['total'],1)
+
+    def test_missing_part_and_changed_source(self):
+        self.make(self.sid,['导出订单后请核对账单。'*2100])
+        packet=json.loads(self.call('--delivery'))
+        self.assertGreaterEqual(packet['total'],3)
+        self.assertEqual(self.unpack(packet),self.call())
+        self.assertEqual(self.call('--part','1').rstrip(),packet['parts'][0][0])
+        retry=['--part','2','--snapshot',packet['batch']]
+        self.assertEqual(self.call(*retry).rstrip(),packet['parts'][1][0])
+        self.call('--part','2',fail=True)
+        self.call('--part','99','--snapshot',packet['batch'],fail=True)
+        self.call('--part','1','--delivery',fail=True)
+        self.call('--snapshot',packet['batch'],fail=True)
+        self.make(self.sid,['另一批']*3)
+        self.call(*retry,fail=True)
+
+    def test_dual_limits(self):
+        count=offline_tokens.load_counter()
+        for text in ['🚀中文\n'*3200, 'x '*12000, ' '*70000, 'group\n'*9000,
+                     '中文'*20000+'<<<MID 1/2>>>\n', 'last\n']:
+            packet=json.loads(delivery.deliver(text,count))
+            self.assertEqual(self.unpack(packet),text)
+        raw=lambda s:len(s.encode())
+        packet=json.loads(delivery.deliver('文'*5000,raw))
+        self.assertTrue(all(raw(part)<=8000 for part,_ in packet['parts']))
 
     def test_link(self):
         b=self.path.read_bytes()

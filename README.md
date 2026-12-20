@@ -17,6 +17,10 @@
 
 使用 `$handoff ID --followups --inspect`，可以快速定位同一轮里追加过要求的对话。
 
+### 1.3 实验版
+
+沿用 `$handoff ID`。脚本增加双重上限分段和按批次补取，Skill 优先将每段作为独立工具结果返回。见[传递与验证说明](skills/handoff/README.md#13-实验版分段传递)。当前仍需独立新会话验收。
+
 ### 安装
 
 - 使用 CC Switch 时，添加仓库 `LucianCreativeHub/lucian-skills`，选择 `main` 分支，安装 `handoff` 并启用 Codex。

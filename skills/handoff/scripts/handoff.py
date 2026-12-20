@@ -226,7 +226,13 @@ def main():
     ap.add_argument('--budget',type=int,default=24000);ap.add_argument('--range')
     ap.add_argument('--page',type=int,default=1)
     for flag in ('inspect','stats','review','chain','followups'):ap.add_argument('--'+flag,action='store_true')
+    wire=ap.add_mutually_exclusive_group()
+    wire.add_argument('--delivery',action='store_true')
+    wire.add_argument('--part',type=int)
+    ap.add_argument('--snapshot')
     q=ap.parse_args()
+    if q.snapshot is not None and q.part is None:ap.error('--snapshot 仅用于补取')
+    if q.part is not None and q.part!=1 and not q.snapshot:ap.error('补取需要 --snapshot 批次号')
     match=re.fullmatch(LINK,q.id)
     if not match or not 512<=q.budget<=32000 or q.page<1:ap.error('检查 UUID、页码和预算 512–32000')
     if sum([q.stats,q.inspect,q.chain])>1 or (q.chain and (q.topic or q.range or q.followups)):
@@ -249,6 +255,9 @@ def main():
         raise ValueError('输出超限，请增加预算')
 
 
+    if q.delivery or q.part is not None:
+        from delivery import deliver
+        out=deliver(out+'\n',count,q.part,q.snapshot)
     print(out)
 
 if __name__=='__main__':
