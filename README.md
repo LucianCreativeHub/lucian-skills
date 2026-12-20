@@ -17,9 +17,9 @@
 
 使用 `$handoff ID --followups --inspect`，可以快速定位同一轮里追加过要求的对话。
 
-### 1.3 实验版
+### 1.3 分段传递
 
-沿用 `$handoff ID`。脚本增加双重上限分段和按批次补取，Skill 优先将每段作为独立工具结果返回。见[传递与验证说明](skills/handoff/README.md#13-实验版分段传递)。当前仍需独立新会话验收。
+沿用 `$handoff ID`。脚本增加双重上限分段和按批次补取，Skill 优先将每段作为独立工具结果返回。见[传递与验证说明](skills/handoff/README.md#13-分段传递)。分段乱序时按编号还原，缺段按需补取。
 
 ### 安装
 
@@ -39,4 +39,4 @@ $handoff ID --review
 
 ### 测试
 
-在仓库根目录执行 `python -B tests/test_handoff.py`。测试仅使用临时模拟数据。
+在仓库根目录执行 `python -B tests/test_handoff.py`。开发者可另用 `node tests/test_delivery.mjs` 验证分段乱序与冲突处理。测试仅使用模拟数据，使用 Skill 无需安装 Node.js。

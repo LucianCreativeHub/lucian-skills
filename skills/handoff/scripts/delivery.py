@@ -1,4 +1,4 @@
-"""Experimental delivery frames for the already-filtered CLI result."""
+"""Delivery frames for the already-filtered CLI result."""
 import hashlib
 import json
 
