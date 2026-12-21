@@ -211,6 +211,12 @@ def render(sid,data,q,count,mode):
         return f'[T{m.t}{ "*" if m.t in hits else ""} {m.role}] '+json.dumps(m.text if text is None else text,ensure_ascii=False)+'\n'
     alltext=header+''.join(map(line,msgs))
     if len(alltext)<=q.budget*16 and count(alltext)<=q.budget:return alltext.rstrip()
+    # Keyword mode retains the exact-hit protections and markers in the existing selector.
+    if getattr(q, 'balanced', False) and not hits:
+        from balanced import extract
+        alternative = extract(msgs, q.budget, count, header)
+        if alternative:
+            return alternative.rstrip()
     header+='[部分内容已裁剪]\n'
     normalized = msgs
     msgs = [source[m.seq] for m in normalized]
@@ -275,7 +281,7 @@ def main():
     ap.add_argument('id');ap.add_argument('topic',nargs='?',default='')
     ap.add_argument('--budget',type=int,default=24000);ap.add_argument('--range')
     ap.add_argument('--page',type=int,default=1)
-    for flag in ('inspect','stats','review','chain','followups'):ap.add_argument('--'+flag,action='store_true')
+    for flag in ('inspect','stats','review','chain','followups','balanced'):ap.add_argument('--'+flag,action='store_true')
     wire=ap.add_mutually_exclusive_group()
     wire.add_argument('--delivery',action='store_true')
     wire.add_argument('--part',type=int)

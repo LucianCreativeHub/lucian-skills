@@ -9,6 +9,7 @@ import handoff
 import offline_tokens
 import delivery
 import pairing
+import balanced
 import rollout_io
 import io
 
@@ -39,6 +40,58 @@ class Test(unittest.TestCase):
         out=p.stdout.decode()
         self.assertNotIn('NOT_ALLOWED',out)
         return out
+    def test_balanced_scope(self):
+        self.assertEqual(self.call(),self.call('--balanced'))
+        for options in [('--range','2-4'),('邮箱',),('--stats',),('--inspect',)]:
+            self.assertEqual(self.call(*options),self.call(*options,'--balanced'))
+        self.make(self.sid,['订单统计']*45)
+        self.assertEqual(self.call('订单统计','--budget','512'),
+                         self.call('订单统计','--balanced','--budget','512'))
+
+    def test_balanced_repeated_and_revisions(self):
+        self.make(self.sid,['首次申请','不得上传','再次核对','更正为只读','再次核对']+
+                  ['查看第'+str(i)+'轮资料' for i in range(72)]+['再次核对'])
+        text=self.call('--balanced','--budget','960','--review')
+        self.assertIn('[部分内容已裁剪]',text)
+        self.assertEqual(text.count('再次核对'),3)
+        self.assertLess(text.index('不得上传'),text.index('更正为只读'))
+        self.assertIn('REVIEW ONLY',text)
+        self.assertLessEqual(offline_tokens.load_counter()(text),960)
+        packet=json.loads(self.call('--balanced','--budget','960','--review','--delivery'))
+        self.assertEqual(self.unpack(packet),text)
+
+    def test_balanced_preserves_values_and_fenced_code(self):
+        messages=[]
+        for n in range(9):
+            answer='更正为每批 '+str(100*n)+' 条，未执行。\n\n'+'普通记录'*210
+            if n==4:answer='~~~\nDO_NOT_SPLIT\n\n'+'代码'*900+'\n~~~'
+            if n>=6:answer='待复核'
+            messages.extend([handoff.Msg(n,'U','保留',2*n),handoff.Msg(n,'A',answer,2*n+1)])
+        text=balanced.extract(messages,850,len)
+        self.assertTrue(text)
+        for n in [0,1,2,3,5]:
+            self.assertIn('更正为每批 '+str(100*n)+' 条，未执行。',text)
+        self.assertNotIn('DO_NOT_SPLIT',text)
+        self.assertIn('[T0 A 1/2]',text)
+        self.assertEqual(text.count('"保留"'),9)
+        messages[-1].text='x'*3000
+        self.assertEqual(balanced.extract(messages,850,len),'')
+
+    def test_balanced_fallback_and_followups(self):
+        from types import SimpleNamespace
+        m=[handoff.Msg(1,'U','不能删除',1),handoff.Msg(1,'U','更正为留存',2),
+           handoff.Msg(1,'A','未执行',3),handoff.Msg(2,'U','非本轮',4)]
+        data=(m,dict(turns=2,invalid=0),0,set())
+        q=SimpleNamespace(stats=False,inspect=False,followups=True,topic='',range=None,
+                          review=True,budget=512,balanced=True)
+        text=handoff.render(self.sid,data,q,len,'test')
+        self.assertIn('更正为留存',text)
+        self.assertNotIn('非本轮',text)
+        m[2].text='x'*2000
+        fallback=handoff.render(self.sid,data,q,len,'test')
+        q.balanced=False
+        self.assertEqual(fallback,handoff.render(self.sid,data,q,len,'test'))
+
     def test_attachment_headers(self):
         for name in ('mentioned','pasted'):
             title='# Files '+name+' by the user:'
